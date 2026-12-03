@@ -1,0 +1,21 @@
+# ESP-IDF and Zephyr build outputs
+build/
+**/build/
+sdkconfig
+sdkconfig.old
+.venv/
+.west/
+*.bin
+*.elf
+*.hex
+*.map
+*.o
+*.obj
+*.a
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
