@@ -1,4 +1,4 @@
-# ESP32 Ambient Light Monitor — ESP-IDF & Zephyr RTOS
+# ESP32 Lux Implementation — ESP-IDF & Zephyr RTOS
 
 Dual-framework (ESP-IDF v6.1 & Zephyr RTOS v4.5.0) ambient light monitor for ESP32 featuring a BH1750 sensor, 1602 I2C LCD, framework indicator LEDs, and a 1000–4000 lux linear variable-speed buzzer alarm.
 
@@ -6,7 +6,26 @@ Both applications implement the same hardware behavior in embedded C with framew
 
 **Project topics:** `esp32`, `esp-idf`, `zephyr-rtos`, `bh1750`, `i2c`, `lcd1602`, `embedded-c`, `rtos`.
 
-## Repository layout
+## Repository branches
+
+| Branch | Framework | Purpose |
+|---|---|---|
+| [`main`](https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr/tree/main) | Both frameworks | Combined project and architecture comparison |
+| [`idf`](https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr/tree/idf) | ESP-IDF v6.1 | Standalone ESP-IDF application |
+| [`zephyr`](https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr/tree/zephyr) | Zephyr RTOS v4.5.0 | Standalone Zephyr application |
+
+Flash only one implementation at a time. Both use the same hardware connections. The dedicated branches place the corresponding application at the repository root, so no framework subdirectory needs to be entered before building.
+
+### Clone the desired implementation
+
+```bash
+git clone --branch idf --single-branch https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr.git esp32-lux-idf
+git clone --branch zephyr --single-branch https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr.git esp32-lux-zephyr
+```
+
+The build instructions further below use the combined `main` layout. For a standalone clone, follow the corresponding branch README instead.
+
+## Repository layout (main branch)
 
 ```text
 .
@@ -63,7 +82,31 @@ Both applications implement the same hardware behavior in embedded C with framew
 | GPIO 25 (ESP-IDF LED) | HIGH / ON | LOW / OFF |
 | GPIO 26 (Zephyr LED) | LOW / OFF | HIGH / ON |
 | LCD row 0 | ESP32 IDF | ESP32 Zephyr |
-| LCD row 1 | Lux: <value> lx | Lux: <value> lx |
+| LCD row 1 | `Lux: <value> lx` | `Lux: <value> lx` |
+
+## Application workflow
+
+```mermaid
+flowchart TD
+    A[Start ESP32] --> B[Configure GPIO and I2C]
+    B --> C[Initialize LCD and show framework]
+    C --> D[Start BH1750 continuous high-resolution mode]
+    D --> E[Read two sensor bytes]
+    E --> F{Read successful?}
+    F -- No --> G[Silence buzzer and log warning]
+    G --> H[Wait 500 ms]
+    F -- Yes --> I[Convert raw reading to lux]
+    I --> J[Update LCD when available]
+    J --> K{Lux at least 1000?}
+    K -- No --> L[Keep buzzer off]
+    L --> H
+    K -- Yes --> M[Clamp lux at 4000 and compute beep period]
+    M --> N[Turn buzzer on then off for calculated delays]
+    N --> E
+    H --> E
+```
+
+The startup sequence differs slightly between frameworks. ESP-IDF scans the bus and initializes the LCD; Zephyr checks controller readiness and reports a failed initial LCD transaction. Both silence the buzzer on failed BH1750 reads.
 
 ## Measurement and alarm behavior
 
@@ -86,7 +129,7 @@ Below 1000 lx the output remains LOW and the loop sleeps for 500 ms.
 
 | Light (lx) | Nominal rate (Hz) | Programmed cycle (ms) | ON (ms) | OFF (ms) |
 |---:|---:|---:|---:|---:|
-| <1000 | 0 | — | 0 | Silent |
+| Below 1000 | 0 | — | 0 | Silent |
 | 1000 | 2.0 | 500 | 100 | 400 |
 | 1500 | 3.67 | 272 | 100 | 172 |
 | 2000 | 5.33 | 187 | 93 | 94 |
