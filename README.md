@@ -2,6 +2,49 @@
 
 Standalone Zephyr RTOS v4.5.0 implementation of the ESP32 ambient light monitor. The project is at the repository root for direct building. The other framework is on the `idf` branch; `main` retains both original projects and the full comparison.
 
+## Repository branches
+
+| Branch | Framework | Purpose |
+|---|---|---|
+| [`main`](https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr/tree/main) | Both frameworks | Combined project and architecture comparison |
+| [`idf`](https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr/tree/idf) | ESP-IDF v6.1 | Standalone ESP-IDF application |
+| [`zephyr`](https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr/tree/zephyr) | Zephyr RTOS v4.5.0 | Standalone Zephyr application |
+
+Flash only one implementation at a time. Both use the same hardware connections. The dedicated branches place the corresponding application at the repository root, so no framework subdirectory needs to be entered before building.
+
+## Clone this branch
+
+```bash
+git clone --branch zephyr --single-branch https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr.git esp32-lux-zephyr
+cd esp32-lux-zephyr
+```
+
+## Project layout
+
+```text
+.
+├── README.md
+├── .gitignore
+├── CMakeLists.txt
+├── prj.conf
+├── app.overlay
+└── src/
+    └── main.c
+```
+
+## Firmware architecture
+
+| Component | Implementation |
+|---|---|
+| Entry point | `main()` |
+| GPIO | `gpio0`, Zephyr GPIO API |
+| I2C | `i2c0`, 100 kHz via `app.overlay` |
+| Scheduling | `k_msleep()` |
+| Microsecond delays | `k_busy_wait()` |
+| Logging | `LOG_INF/WRN/ERR` |
+| Configuration | [`prj.conf`](prj.conf), [`app.overlay`](app.overlay) |
+| Source | [`src/main.c`](src/main.c) |
+
 ## Hardware
 
 - ESP32-D0WDQ6, silicon revision v1.1; ESP32 DevKitC-compatible development board.
@@ -35,12 +78,36 @@ Standalone Zephyr RTOS v4.5.0 implementation of the ESP32 ambient light monitor.
 
 ### Framework indicators
 
-| Output | ESP-IDF | Zephyr |
-|---|---|---|
-| GPIO 25 (ESP-IDF LED) | HIGH / ON | LOW / OFF |
-| GPIO 26 (Zephyr LED) | LOW / OFF | HIGH / ON |
-| LCD row 0 | ESP32 IDF | ESP32 Zephyr |
-| LCD row 1 | Lux: <value> lx | Lux: <value> lx |
+| Output | Zephyr RTOS v4.5.0 |
+|---|---|
+| GPIO 25 (ESP-IDF LED) | LOW / OFF |
+| GPIO 26 (Zephyr LED) | HIGH / ON |
+| LCD row 0 | ESP32 Zephyr |
+| LCD row 1 | `Lux: <value> lx` |
+
+## Application workflow
+
+```mermaid
+flowchart TD
+    A[Start ESP32] --> B[Configure GPIO and I2C]
+    B --> C[Initialize LCD and show framework]
+    C --> D[Start BH1750 continuous high-resolution mode]
+    D --> E[Read two sensor bytes]
+    E --> F{Read successful?}
+    F -- No --> G[Silence buzzer and log warning]
+    G --> H[Wait 500 ms]
+    F -- Yes --> I[Convert raw reading to lux]
+    I --> J[Update LCD when available]
+    J --> K{Lux at least 1000?}
+    K -- No --> L[Keep buzzer off]
+    L --> H
+    K -- Yes --> M[Clamp lux at 4000 and compute beep period]
+    M --> N[Turn buzzer on then off for calculated delays]
+    N --> E
+    H --> E
+```
+
+Zephyr checks controller readiness, waits for LCD power-up and skips LCD updates if the initial LCD transaction fails. Failed BH1750 reads silence the buzzer.
 
 ## Measurement and alarm behavior
 
@@ -63,7 +130,7 @@ Below 1000 lx the output remains LOW and the loop sleeps for 500 ms.
 
 | Light (lx) | Nominal rate (Hz) | Programmed cycle (ms) | ON (ms) | OFF (ms) |
 |---:|---:|---:|---:|---:|
-| <1000 | 0 | — | 0 | Silent |
+| Below 1000 | 0 | — | 0 | Silent |
 | 1000 | 2.0 | 500 | 100 | 400 |
 | 1500 | 3.67 | 272 | 100 | 172 |
 | 2000 | 5.33 | 187 | 93 | 94 |
@@ -72,8 +139,7 @@ Below 1000 lx the output remains LOW and the loop sleeps for 500 ms.
 | 3500 | 10.33 | 96 | 48 | 48 |
 | 4000+ | 12.0 | 83 | 41 | 42 |
 
-These are nominal calculated delays, not measured beep rates. Each iteration also performs sensor I2C reads, LCD writes and logging. This overhead and RTOS tick quantization can make actual rates slower, especially at 20 kHz. The supplied firmware intentionally uses a sequential loop rather than a hardware timer or independent buzzer thread. If exact rates are required, decouple the buzzer timing and measure the GPIO waveform.
-
+These are nominal calculated delays, not measured beep rates. Each iteration also performs sensor I2C reads, LCD writes and logging. This overhead and RTOS tick quantization can make actual rates slower, depending on bus speed. The supplied firmware intentionally uses a sequential loop rather than a hardware timer or independent buzzer thread. If exact rates are required, decouple the buzzer timing and measure the GPIO waveform.
 
 ## Build, flash and monitor (Windows)
 
@@ -85,7 +151,7 @@ west flash --esp-device COM18 --baud-rate 57600 --esp-no-stub
 west espressif monitor -p COM18
 ```
 
-The overlay enables I2C0 at 100 kHz; board pinctrl supplies GPIO 21/22. GPIO 25 is OFF and GPIO 26 is ON. The application enables floating-point formatting and unsupported silicon revision support, and waits 150 ms for LCD power-up. If LCD current causes flash brownouts, power off, disconnect LCD VIN and isolate I2C as needed to avoid back-powering, flash, then power off, reconnect and power-cycle.
+The overlay enables I2C0 at 100 kHz; board pinctrl supplies GPIO 21/22. GPIO 25 is OFF and GPIO 26 is ON. The application waits 150 ms for LCD power-up. `CONFIG_CBPRINTF_FP_SUPPORT=y` enables floating-point formatting, and `CONFIG_SOC_ESP32_USE_UNSUPPORTED_REVISION=y` permits the specified silicon revision without guaranteeing vendor support. If required, run `west blobs fetch hal_espressif` from the Zephyr workspace. If LCD current causes flash brownouts, power off, disconnect LCD VIN and isolate I2C as needed to avoid back-powering, flash, then power off, reconnect and power-cycle.
 
 Replace COM18 with the actual serial port. Close other serial monitors before flashing.
 
@@ -95,7 +161,7 @@ Replace COM18 with the actual serial port. Close other serial monitors before fl
 |---|---|
 | LCD blank or shows blocks | Adjust contrast potentiometer; verify 5 V supply, common ground, address, backpack bit mapping and safe level shifting. |
 | LCD shows corrupted characters | Inspect I2C pull-ups, voltage domains, cable length and enable timing. Preserve the framework-specific clock settings. |
-| BH1750 missing | Check address 0x23 (ADDR low) or 0x5C (ADDR high), 3.3 V supply, wiring and pull-ups. The ESP-IDF startup scan should detect the sensor and LCD. |
+| BH1750 missing | Check address 0x23 (ADDR low) or 0x5C (ADDR high), 3.3 V supply, wiring and pull-ups. Check the Zephyr logs for failed I2C transactions. |
 | Incorrect LCD address | Confirm 0x27 or 0x3F and adjust LCD_ADDR if necessary. |
 | No buzzer | Verify active-high active buzzer, driver and GPIO 27; test above 1000 lx. |
 | Buzzer slower than nominal | LCD and sensor transaction overhead, logging and RTOS tick rounding affect the sequential loop; measure GPIO 27 with a scope or logic analyzer. |
@@ -104,7 +170,18 @@ Replace COM18 with the actual serial port. Close other serial monitors before fl
 | Flash timeout / brownout | Close serial monitor, check COM port and USB cable, use a stable supply and the LCD disconnection procedure above. Use BOOT/EN if needed for download mode. |
 | LCD or sensor unplugged during use | Reconnect safely with power off and reboot; the supplied code does not fully reinitialize failed devices dynamically. |
 
+## Functional validation checklist
 
-## Validation
+- [ ] Build with Zephyr RTOS v4.5.0.
+- [ ] Flash and verify GPIO 25 OFF, GPIO 26 ON, and the LCD framework label.
+- [ ] Verify live lux readings against a reference light meter, if available.
+- [ ] Confirm silence below 1000 lx.
+- [ ] Confirm the nominal 2–12 Hz scaling and saturation at 4000 lx; measure actual periods.
+- [ ] Verify the buzzer is LOW on failed BH1750 reads.
 
-Build and flash on the target board. Check the framework LED states and LCD label, live light readings, silence below 1000 lx, increasing beep repetition rate above threshold, and safe buzzer shutdown on sensor read failure. Compilation and physical hardware testing are not certified by this repository publication.
+Compilation, flashing and hardware measurements are not independently verified by this repository publication.
+
+## References
+
+- [Zephyr ESP32 DevKitC board documentation](https://docs.zephyrproject.org/latest/boards/espressif/esp32_devkitc/doc/index.html)
+- [ESP32-DevKitC hardware guide](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html)
