@@ -2,6 +2,47 @@
 
 Standalone ESP-IDF v6.1 implementation of the ESP32 ambient light monitor. The project is at the repository root for direct building. The other framework is on the `zephyr` branch; `main` retains both original projects and the full comparison.
 
+## Repository branches
+
+| Branch | Framework | Purpose |
+|---|---|---|
+| [`main`](https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr/tree/main) | Both frameworks | Combined project and architecture comparison |
+| [`idf`](https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr/tree/idf) | ESP-IDF v6.1 | Standalone ESP-IDF application |
+| [`zephyr`](https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr/tree/zephyr) | Zephyr RTOS v4.5.0 | Standalone Zephyr application |
+
+Flash only one implementation at a time. Both use the same hardware connections. The dedicated branches place the corresponding application at the repository root, so no framework subdirectory needs to be entered before building.
+
+## Clone this branch
+
+```bash
+git clone --branch idf --single-branch https://github.com/algerleigh-ageas/-esp32-lux-monitor-idf-zephyr.git esp32-lux-idf
+cd esp32-lux-idf
+```
+
+## Project layout
+
+```text
+.
+├── README.md
+├── .gitignore
+├── CMakeLists.txt
+└── main/
+    ├── CMakeLists.txt
+    └── main.c
+```
+
+## Firmware architecture
+
+| Component | Implementation |
+|---|---|
+| Entry point | `app_main()` |
+| GPIO | `driver/gpio.h` |
+| I2C | `driver/i2c_master.h`, 20 kHz |
+| Scheduling | FreeRTOS `vTaskDelay()` |
+| Microsecond delays | `esp_rom_delay_us()` |
+| Logging | `ESP_LOGI/W/E` |
+| Source | [`main/main.c`](main/main.c) |
+
 ## Hardware
 
 - ESP32-D0WDQ6, silicon revision v1.1; ESP32 DevKitC-compatible development board.
@@ -35,12 +76,36 @@ Standalone ESP-IDF v6.1 implementation of the ESP32 ambient light monitor. The p
 
 ### Framework indicators
 
-| Output | ESP-IDF | Zephyr |
-|---|---|---|
-| GPIO 25 (ESP-IDF LED) | HIGH / ON | LOW / OFF |
-| GPIO 26 (Zephyr LED) | LOW / OFF | HIGH / ON |
-| LCD row 0 | ESP32 IDF | ESP32 Zephyr |
-| LCD row 1 | Lux: <value> lx | Lux: <value> lx |
+| Output | ESP-IDF v6.1 |
+|---|---|
+| GPIO 25 (ESP-IDF LED) | HIGH / ON |
+| GPIO 26 (Zephyr LED) | LOW / OFF |
+| LCD row 0 | ESP32 IDF |
+| LCD row 1 | `Lux: <value> lx` |
+
+## Application workflow
+
+```mermaid
+flowchart TD
+    A[Start ESP32] --> B[Configure GPIO and I2C]
+    B --> C[Initialize LCD and show framework]
+    C --> D[Start BH1750 continuous high-resolution mode]
+    D --> E[Read two sensor bytes]
+    E --> F{Read successful?}
+    F -- No --> G[Silence buzzer and log warning]
+    G --> H[Wait 500 ms]
+    F -- Yes --> I[Convert raw reading to lux]
+    I --> J[Update LCD when available]
+    J --> K{Lux at least 1000?}
+    K -- No --> L[Keep buzzer off]
+    L --> H
+    K -- Yes --> M[Clamp lux at 4000 and compute beep period]
+    M --> N[Turn buzzer on then off for calculated delays]
+    N --> E
+    H --> E
+```
+
+ESP-IDF performs an I2C address scan before initializing the LCD. It attempts each LCD transaction without propagating its result. Failed BH1750 reads silence the buzzer.
 
 ## Measurement and alarm behavior
 
@@ -63,7 +128,7 @@ Below 1000 lx the output remains LOW and the loop sleeps for 500 ms.
 
 | Light (lx) | Nominal rate (Hz) | Programmed cycle (ms) | ON (ms) | OFF (ms) |
 |---:|---:|---:|---:|---:|
-| <1000 | 0 | — | 0 | Silent |
+| Below 1000 | 0 | — | 0 | Silent |
 | 1000 | 2.0 | 500 | 100 | 400 |
 | 1500 | 3.67 | 272 | 100 | 172 |
 | 2000 | 5.33 | 187 | 93 | 94 |
@@ -74,7 +139,6 @@ Below 1000 lx the output remains LOW and the loop sleeps for 500 ms.
 
 These are nominal calculated delays, not measured beep rates. Each iteration also performs sensor I2C reads, LCD writes and logging. This overhead and RTOS tick quantization can make actual rates slower, especially at 20 kHz. The supplied firmware intentionally uses a sequential loop rather than a hardware timer or independent buzzer thread. If exact rates are required, decouple the buzzer timing and measure the GPIO waveform.
 
-
 ## Build, flash and monitor (Windows)
 
 Open an ESP-IDF v6.1 exported command prompt or PowerShell in this branch's repository root.
@@ -84,7 +148,7 @@ idf.py set-target esp32
 idf.py -p COM18 -b 115200 build flash monitor
 ```
 
-The native I2C master driver uses GPIO 21/22, a 20 kHz per-device clock, explicit LCD nibble/enable timing, and a startup I2C scan. GPIO 25 is ON and GPIO 26 is OFF. The LCD power-up delay is 50 ms (requested FreeRTOS delay).
+The native I2C master driver uses GPIO 21/22, a 20 kHz per-device clock, explicit LCD nibble/enable timing, and a startup I2C scan. GPIO 25 is ON and GPIO 26 is OFF. The LCD power-up delay is 50 ms (requested FreeRTOS delay). The component dependencies are `esp_driver_i2c`, `esp_driver_gpio`, and `esp_timer`. External I2C pull-ups are recommended even with internal pull-ups enabled.
 
 Replace COM18 with the actual serial port. Close other serial monitors before flashing.
 
@@ -99,11 +163,21 @@ Replace COM18 with the actual serial port. Close other serial monitors before fl
 | No buzzer | Verify active-high active buzzer, driver and GPIO 27; test above 1000 lx. |
 | Buzzer slower than nominal | LCD and sensor transaction overhead, logging and RTOS tick rounding affect the sequential loop; measure GPIO 27 with a scope or logic analyzer. |
 | Wrong indicator | Confirm GPIO 25/26 polarity and firmware flashed. |
-| Zephyr rejects silicon revision | Confirm the unsupported-revision Kconfig setting was accepted in the generated configuration. |
-| Flash timeout / brownout | Close serial monitor, check COM port and USB cable, use a stable supply and the LCD disconnection procedure above. Use BOOT/EN if needed for download mode. |
+| Flash timeout / brownout | Close serial monitor, check COM port and USB cable, use a stable supply and temporarily disconnect the LCD with power off if needed (avoid back-powering through I2C). Use BOOT/EN if needed for download mode. |
 | LCD or sensor unplugged during use | Reconnect safely with power off and reboot; the supplied code does not fully reinitialize failed devices dynamically. |
 
+## Functional validation checklist
 
-## Validation
+- [ ] Build with ESP-IDF v6.1.
+- [ ] Flash and verify GPIO 25 ON, GPIO 26 OFF, and the LCD framework label.
+- [ ] Verify live lux readings against a reference light meter, if available.
+- [ ] Confirm silence below 1000 lx.
+- [ ] Confirm the nominal 2–12 Hz scaling and saturation at 4000 lx; measure actual periods.
+- [ ] Verify the buzzer is LOW on failed BH1750 reads.
 
-Build and flash on the target board. Check the framework LED states and LCD label, live light readings, silence below 1000 lx, increasing beep repetition rate above threshold, and safe buzzer shutdown on sensor read failure. Compilation and physical hardware testing are not certified by this repository publication.
+Compilation, flashing and hardware measurements are not independently verified by this repository publication.
+
+## References
+
+- [ESP-IDF I2C driver documentation](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/i2c.html)
+- [ESP32-DevKitC hardware guide](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html)
